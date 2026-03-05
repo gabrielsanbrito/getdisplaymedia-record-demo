@@ -199,7 +199,7 @@
       async function startRecording() {
         try {
           captureStream = await navigator.mediaDevices.getDisplayMedia({
-            video: true,
+            video: { displaySurface: "window" },
             audio: true,
             // Hint: when the user picks a window, offer per-window audio.
             windowAudio: "window",
