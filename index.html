@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>getDisplayMedia – Window Audio Capture Demo</title>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        font-family: system-ui, sans-serif;
+        background: #0f1117;
+        color: #e2e8f0;
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 2rem 1rem;
+        gap: 2rem;
+      }
+
+      header {
+        text-align: center;
+      }
+
+      header h1 {
+        font-size: 1.75rem;
+        margin: 0 0 0.5rem;
+      }
+
+      header p {
+        color: #94a3b8;
+        margin: 0;
+        font-size: 0.95rem;
+      }
+
+      header a {
+        color: #60a5fa;
+      }
+
+      .controls {
+        display: flex;
+        gap: 1rem;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+
+      button {
+        padding: 0.6rem 1.4rem;
+        font-size: 1rem;
+        border: none;
+        border-radius: 8px;
+        cursor: pointer;
+        font-weight: 600;
+        transition: opacity 0.15s, transform 0.1s;
+      }
+
+      button:active {
+        transform: scale(0.97);
+      }
+
+      button:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+        transform: none;
+      }
+
+      #toggleRecordBtn {
+        background: #ef4444;
+        color: #fff;
+      }
+
+      #toggleRecordBtn.idle {
+        background: #22c55e;
+      }
+
+      #playBtn {
+        background: #3b82f6;
+        color: #fff;
+      }
+
+      .status {
+        font-size: 0.9rem;
+        color: #94a3b8;
+        min-height: 1.2em;
+        text-align: center;
+      }
+
+      .status .dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ef4444;
+        margin-right: 6px;
+        animation: pulse 1s ease-in-out infinite;
+      }
+
+      @keyframes pulse {
+        0%, 100% { opacity: 1; }
+        50%       { opacity: 0.2; }
+      }
+
+      video {
+        width: 100%;
+        max-width: 860px;
+        border-radius: 12px;
+        background: #1e2433;
+        aspect-ratio: 16 / 9;
+        object-fit: contain;
+      }
+
+      .note {
+        font-size: 0.82rem;
+        color: #64748b;
+        max-width: 600px;
+        text-align: center;
+        line-height: 1.6;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>getDisplayMedia — Window Audio Capture</h1>
+      <p>
+        Records a window capture (video&nbsp;+&nbsp;audio) using the
+        <a
+          href="https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getDisplayMedia#windowaudio"
+          target="_blank"
+          rel="noopener"
+          ><code>windowAudio</code></a
+        >
+        option, then plays it back below.
+      </p>
+    </header>
+
+    <div class="controls">
+      <button id="toggleRecordBtn" class="idle">Start recording</button>
+      <button id="playBtn" disabled>Play recording</button>
+    </div>
+
+    <p class="status" id="status">Idle — press <em>Start recording</em> to begin.</p>
+
+    <video id="preview" controls></video>
+
+    <p class="note">
+      <strong>Browser support:</strong> Audio
+      capture availability also depends on the OS and what surface you choose in
+      the picker. If no audio track is present in the captured stream the
+      recording will be video-only.
+    </p>
+
+    <script>
+      const toggleRecordBtn = document.getElementById("toggleRecordBtn");
+      const playBtn = document.getElementById("playBtn");
+      const preview = document.getElementById("preview");
+      const statusEl = document.getElementById("status");
+
+      /** @type {MediaStream|null} */
+      let captureStream = null;
+      /** @type {MediaRecorder|null} */
+      let recorder = null;
+      /** @type {Blob[]} */
+      let chunks = [];
+      /** @type {string|null} */
+      let objectUrl = null;
+
+      let isRecording = false;
+
+      // ── helpers ──────────────────────────────────────────────────────────
+
+      function setStatus(html, showDot = false) {
+        statusEl.innerHTML = showDot
+          ? `<span class="dot"></span>${html}`
+          : html;
+      }
+
+      function releaseObjectUrl() {
+        if (objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+          objectUrl = null;
+        }
+      }
+
+      function stopCapture() {
+        if (captureStream) {
+          captureStream.getTracks().forEach((t) => t.stop());
+          captureStream = null;
+        }
+      }
+
+      // ── start / stop recording ────────────────────────────────────────────
+
+      async function startRecording() {
+        try {
+          captureStream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: true,
+            // Hint: when the user picks a window, offer per-window audio.
+            windowAudio: "window",
+          });
+        } catch (err) {
+          if (err.name === "NotAllowedError") {
+            setStatus("Permission denied or selection cancelled.");
+          } else {
+            setStatus(`Error: ${err.message}`);
+          }
+          return;
+        }
+
+        chunks = [];
+        releaseObjectUrl();
+
+        // Pick a MIME type the browser supports
+        const mimeType = [
+          "video/webm;codecs=vp9,opus",
+          "video/webm;codecs=vp8,opus",
+          "video/webm",
+          "video/mp4",
+          "",
+        ].find((m) => MediaRecorder.isTypeSupported(m));
+
+        recorder = new MediaRecorder(captureStream, mimeType ? { mimeType } : {});
+
+        recorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) chunks.push(e.data);
+        };
+
+        recorder.onstop = () => {
+          const blob = new Blob(chunks, {
+            type: recorder.mimeType || "video/webm",
+          });
+          objectUrl = URL.createObjectURL(blob);
+          preview.src = objectUrl;
+          preview.load();
+
+          playBtn.disabled = false;
+          setStatus(
+            `Recording saved — ${(blob.size / 1024).toFixed(1)}&nbsp;KB. Press <em>Play recording</em> to watch it.`
+          );
+        };
+
+        // Also stop recording automatically when the user ends the OS share
+        captureStream.getVideoTracks()[0].addEventListener("ended", () => {
+          if (isRecording) stopRecording();
+        });
+
+        recorder.start(250); // collect data every 250 ms
+        isRecording = true;
+
+        toggleRecordBtn.textContent = "Stop recording";
+        toggleRecordBtn.classList.remove("idle");
+        playBtn.disabled = true;
+
+        const audioTrackCount = captureStream.getAudioTracks().length;
+        setStatus(
+          `Recording… (${audioTrackCount} audio track${audioTrackCount !== 1 ? "s" : ""} captured)`,
+          true
+        );
+      }
+
+      function stopRecording() {
+        if (recorder && recorder.state !== "inactive") recorder.stop();
+        stopCapture();
+        isRecording = false;
+
+        toggleRecordBtn.textContent = "Start recording";
+        toggleRecordBtn.classList.add("idle");
+        setStatus("Stopped. Processing recording…");
+      }
+
+      // ── event wiring ──────────────────────────────────────────────────────
+
+      toggleRecordBtn.addEventListener("click", () => {
+        if (!isRecording) {
+          startRecording();
+        } else {
+          stopRecording();
+        }
+      });
+
+      playBtn.addEventListener("click", () => {
+        if (!preview.src) return;
+        preview.currentTime = 0;
+        preview.play();
+      });
+    </script>
+  </body>
+</html>
